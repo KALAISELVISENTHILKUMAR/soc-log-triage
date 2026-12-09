@@ -37,3 +37,33 @@ the file into memory; use small synthetic fixtures only.
 AI-assisted portfolio starter, verified locally using the included synthetic
 fixture and tests. It is a practice project, not a production or deployed SOC
 system.
+
+## Read-only follow mode
+
+Open a dedicated local JSONL file (not a system log). From the repo directory:
+
+```sh
+touch demo-live.jsonl
+python follow.py demo-live.jsonl
+```
+
+In another terminal, append the included chronological synthetic fixture:
+
+```sh
+cat auth-live.jsonl >> demo-live.jsonl
+```
+
+The follower is foreground-only; Ctrl+C stops it. It starts at EOF unless
+`--from-start` is given. Every LF-complete record is considered once per read
+position; partial lines are retained until their LF arrives, and any partial
+record present *before* startup is skipped. In-place truncation or a changed
+already-read suffix emits a reset and discards buffered records and correlation
+state. File-identity replacement stops rather than crossing into another file.
+This is best-effort detection of a rewriting producer, not a log-rotation
+collector; some rewrites can preserve the tracked suffix and remain undetected.
+
+The live path accepts only four structured auth metadata fields, requires
+nondecreasing event time, buffers bounded failure history, and reports evidence
+byte offsets plus a stable pseudonymous key (not an anonymization guarantee).
+It emits no raw record values, executes no responses, and never connects to a
+host. Local OS, trusted regular-file source, POSIX no-follow support required.
