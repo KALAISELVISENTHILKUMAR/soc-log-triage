@@ -1,5 +1,7 @@
 # SOC Log Triage
 
+[Open the live browser tool](https://kalaiselvisenthilkumar.github.io/soc-log-triage/browser/). Reviews pasted or selected authorized log data without transmitting it. It operates while open and is not an always-on service.
+
 An offline SOC practice project for examining **synthetic authentication records**.
 It creates a JSON incident worksheet when the same account and source IP have
 three or more failures in ten minutes followed by a successful sign-in. The
