@@ -1,0 +1,9 @@
+<header><span class="pill">SOC workspace</span><h1>SOC Log Triage</h1><p>Review append-only authentication metadata as it arrives. No telemetry or log uploads.</p></header>
+<section><h2>Input stream</h2>
+<div class="grid"><label>Failures required<input id="threshold" type="number" min="1" max="100" value="3"></label>
+<label>Window (minutes)<input id="minutes" type="number" min="1" max="1440" value="10"></label>
+<label>Import local JSONL<input id="file" type="file" accept=".jsonl,application/json,text/plain"></label></div>
+<label>Append JSONL metadata<textarea id="input" placeholder='{"timestamp":"2026-01-01T10:02:00Z","account":"demo","source_ip":"192.0.2.10","outcome":"failure"}'></textarea></label>
+<div class="actions"><button id="append">Append submitted records</button><button class="secondary" id="select">Follow a local growing file</button><button class="secondary" id="stop">Stop following</button><button class="secondary" id="reset">Reset session / apply limits</button></div>
+<p class="muted">Follow mode starts at EOF in a compatible browser. Only select a dedicated file with authorized, minimized fields. Ordinary import and paste work without follow support. Results reside in this tab only.</p></section>
+<section><h2>Analyst review</h2><p class="metric" id="counts" aria-live="polite">Waiting for input.</p><pre id="findings">No findings.</pre></section>

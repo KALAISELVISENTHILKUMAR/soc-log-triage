@@ -1,0 +1,128 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; script-src 'sha256-lm3ttjRTGKhSICRXHL6yxt+pzPdlR0TtVvF+dC0VSqI='; style-src 'sha256-FYg7w792DGKBP+obs7WTdJF3aXZttxipn37cps02HiE='; object-src 'none'">
+<title>SOC Log Triage</title><style>:root{color-scheme:light;--ink:#142244;--muted:#42516f;--accent:#315add;--bg:#f4f7fd}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}main{width:min(940px,94%);margin:28px auto 64px}header{padding:26px;background:#162a59;color:#fff;border-radius:16px}h1,h2,p{margin:.2em 0 .6em}header p{color:#dce8ff}.pill{display:inline-block;border-radius:50px;background:#eaf0ff;color:#203f91;padding:.18em .66em;font-size:.85rem;font-weight:600}section{margin-top:14px;padding:18px;background:#fff;border:1px solid #dbe3f4;border-radius:14px}label{display:block;font-weight:600;margin:.45em 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:12px}input,textarea{width:100%;font:inherit;color:inherit;border:1px solid #a9b9d9;border-radius:8px;padding:.5em;background:#fff}input[type=file]{overflow:hidden}textarea{min-height:116px;font-family:ui-monospace,monospace;font-size:.88rem}button{font:600 .92rem system-ui;border:0;background:var(--accent);color:#fff;border-radius:8px;padding:.65em 1.05em;margin:7px 7px 0 0;cursor:pointer}button.secondary{background:#e7eeff;color:#1d3e91}button[disabled]{opacity:.55;cursor:wait}pre{overflow:auto;max-height:390px;min-height:48px;background:#edf2ff;border-radius:8px;padding:12px;font-size:.85rem;white-space:pre-wrap;overflow-wrap:anywhere}.muted{color:var(--muted);font-size:.91rem}.actions{margin-top:9px}.metric{font-weight:650}
+</style></head><body><main><header><span class="pill">SOC workspace</span><h1>SOC Log Triage</h1><p>Review append-only authentication metadata as it arrives. No telemetry or log uploads.</p></header>
+<section><h2>Input stream</h2>
+<div class="grid"><label>Failures required<input id="threshold" type="number" min="1" max="100" value="3"></label>
+<label>Window (minutes)<input id="minutes" type="number" min="1" max="1440" value="10"></label>
+<label>Import local JSONL<input id="file" type="file" accept=".jsonl,application/json,text/plain"></label></div>
+<label>Append JSONL metadata<textarea id="input" placeholder='{"timestamp":"2026-01-01T10:02:00Z","account":"demo","source_ip":"192.0.2.10","outcome":"failure"}'></textarea></label>
+<div class="actions"><button id="append">Append submitted records</button><button class="secondary" id="select">Follow a local growing file</button><button class="secondary" id="stop">Stop following</button><button class="secondary" id="reset">Reset session / apply limits</button></div>
+<p class="muted">Follow mode starts at EOF in a compatible browser. Only select a dedicated file with authorized, minimized fields. Ordinary import and paste work without follow support. Results reside in this tab only.</p></section>
+<section><h2>Analyst review</h2><p class="metric" id="counts" aria-live="polite">Waiting for input.</p><pre id="findings">No findings.</pre></section>
+</main><script>"use strict";
+function makeTriage(min = 10, threshold = 3) {
+  let pending = "", dropping = false, cursor = 0, watermark = -Infinity, alias = 0, alerts = [];
+  let rejected = 0, late = 0, seen = 0, discarded = 0;
+  const keys = new Map(), limit = 4096, lineLimit = 16384;
+  function handle(raw) {
+    cursor++;
+    if (!raw.trim()) return;
+    let x;
+    try { x = JSON.parse(raw); } catch { rejected++; return; }
+    if (!x || typeof x !== "object" || Object.keys(x).sort().join(",") !== "account,outcome,source_ip,timestamp" ||
+        typeof x.account !== "string" || typeof x.source_ip !== "string" ||
+        !/^[A-Za-z0-9_.-]{1,100}$/.test(x.account) || !/^[A-Fa-f0-9:.]{2,45}$/.test(x.source_ip) ||
+        !["failure","success"].includes(x.outcome) || typeof x.timestamp !== "string" ||
+        !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(x.timestamp)) {
+      rejected++; return;
+    }
+    const stamp = Date.parse(x.timestamp);
+    if (!Number.isFinite(stamp)) { rejected++; return; }
+    if (stamp < watermark) { late++; return; }
+    watermark = stamp; seen++;
+    const key = JSON.stringify([x.account,x.source_ip]);
+    let list = keys.get(key) || [];
+    list = list.filter(([at]) => stamp - at <= min * 60000);
+    if (x.outcome === "failure") {
+      if (!keys.has(key) && keys.size >= limit) { keys.delete(keys.keys().next().value); discarded++; }
+      keys.delete(key);
+      keys.set(key,[...list,[stamp,cursor]].slice(-100));
+    } else {
+      keys.delete(key);
+      if (list.length >= threshold) {
+        alerts.push({case:"review-" + (++alias),timestamp:new Date(stamp).toISOString(),
+                     failures:list.length,evidence_lines:[...list.map(x=>x[1]),cursor]});
+        if (alerts.length > 100) alerts.shift();
+      }
+    }
+  }
+  function feed(chunk, final = false) {
+    for (const ch of chunk) {
+      if (ch === "\n") {
+        if (!dropping) handle(pending); else cursor++;
+        pending=""; dropping=false;
+      } else if (!dropping) {
+        pending += ch;
+        if (pending.length > lineLimit) { rejected++; pending=""; dropping=true; }
+      }
+    }
+    if (final && pending) { handle(pending); pending=""; }
+    if (final && dropping) { cursor++; dropping=false; }
+    return {seen,rejected,late,discarded,pending:pending.length>0||dropping,total_findings:alias,
+            findings:alerts.map(x=>({...x}))};
+  }
+  return {feed};
+}
+if (typeof module !== "undefined") module.exports = {makeTriage};
+
+const $=id=>document.getElementById(id);
+let current=makeTriage(), generation=0, following=false;
+const status=text=>{$("counts").textContent=text};
+function render(state) {
+  status(state.seen+" accepted · "+state.rejected+" rejected · "+state.late+" out of order · "+
+         state.discarded+" groups evicted · "+state.total_findings+" reviews"+(state.pending?" · partial record waiting":""));
+  $("findings").textContent=state.findings.length ? JSON.stringify(state.findings,null,2):"No findings.";
+}
+function reset() {
+  const [t,w]=[Number($("threshold").value),Number($("minutes").value)];
+  if(!Number.isInteger(t)||t<1||t>100||!Number.isInteger(w)||w<1||w>1440) {status("Enter valid rule limits first.");return false}
+  stop(); current=makeTriage(w,t);render(current.feed("")); return true;
+}
+$("reset").onclick=reset;
+$("append").onclick=()=>{if(following) {status("Stop following before mixing input sources.");return}
+  if($("input").value.length>2000000) {status("Input exceeds the two-million-character session import limit.");return}
+  render(current.feed($("input").value,true));$("input").value=""};
+$("file").onchange=async e=>{
+  if(following) {status("Stop following before mixing input sources.");e.target.value="";return}
+  const f=e.target.files[0], run=generation;
+  e.target.value="";
+  try { if(f&&f.size<=2000000){const raw=await f.text();if(run===generation&&!following)render(current.feed(raw,true))}
+    else if(f)status("Import limit is 2 MB per file."); }
+  catch {status("Cannot read the selected file.")} };
+function stop(){generation++;following=false;}
+$("stop").onclick=()=>{stop();status("Local follow stopped.");};
+$("select").onclick=async()=>{
+  if(!window.showOpenFilePicker){status("This browser does not expose local follow; use import or paste.");return}
+  if(!reset())return;
+  const run=generation;
+  try {
+    const [binding]=await window.showOpenFilePicker({multiple:false});
+    if(run!==generation)return;
+    let f=await binding.getFile(),offset=f.size;
+    if(run!==generation)return;
+    following=true;
+    let sample=new Uint8Array(await f.slice(Math.max(0,offset-128),offset).arrayBuffer());
+    let continuation=sample.length>0&&sample[sample.length-1]!==10, decoder=new TextDecoder();
+    status("Following new bytes from the selected local file.");
+    while(run===generation) {
+      await new Promise(done=>setTimeout(done,600)); if(run!==generation)break;
+      f=await binding.getFile();
+      const old=new Uint8Array(await f.slice(Math.max(0,offset-sample.length),offset).arrayBuffer());
+      if(run!==generation)break;
+      if(f.size<offset||old.length!==sample.length||old.some((b,i)=>b!==sample[i])){
+        stop(); status("File was truncated or changed. Follow stopped to avoid double counting."); break;
+      }
+      if(f.size===offset)continue;
+      const end=Math.min(f.size,offset+65536);
+      let data=await f.slice(offset,end).arrayBuffer();
+      const next=new Uint8Array(await f.slice(Math.max(0,end-128),end).arrayBuffer());
+      if(run!==generation)break;
+      offset=end; sample=next;
+      let decoded=decoder.decode(data,{stream:true});
+      if(continuation){const lf=decoded.indexOf("\n");if(lf<0)continue;decoded=decoded.slice(lf+1);continuation=false;}
+      render(current.feed(decoded));
+    }
+  } catch { if (run===generation){stop();status("Local follow ended. If you cancelled file selection, no data was read.");} }
+};
+</script></body></html>
